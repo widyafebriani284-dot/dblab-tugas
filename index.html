@@ -1,0 +1,247 @@
+<!DOCTYPE html>
+<html lang="id"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>DBLearn Lab</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;font-family:system-ui,Segoe UI,Arial,sans-serif;background:#0f172a;color:#e2e8f0;display:flex;flex-direction:column;height:100vh;height:100dvh}
+header{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 14px;background:#111c34;font-size:14px}
+header b{color:#38bdf8}
+button{font:inherit;cursor:pointer;border:0;border-radius:8px;padding:8px 14px;background:#38bdf8;color:#0f172a;font-weight:600}
+button.sec{background:#334155;color:#e2e8f0}
+button:disabled{opacity:.4;cursor:default}
+#stage{position:relative;flex:1;min-height:240px;overflow:hidden}
+#cam,#c{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+#c{touch-action:none}
+#panel{background:#111c34;padding:12px 14px;max-height:46vh;overflow:auto;font-size:14px;line-height:1.5}
+.chip,.opt{display:inline-block;margin:3px;padding:6px 12px;border-radius:999px;background:#1e293b;border:2px solid #334155;color:#e2e8f0;font-weight:500}
+.chip.on,.opt.on{border-color:#facc15;background:#3b3410}
+.opt{border-radius:8px;display:block;width:100%;text-align:left;margin:5px 0}
+#msg{margin:8px 0;padding:8px 10px;border-radius:8px;background:#1e293b;min-height:20px}
+#msg.ok{background:#14532d}#msg.bad{background:#7f1d1d}
+table{border-collapse:collapse;margin:6px 0;font-size:13px}
+td,th{border:1px solid #475569;padding:4px 10px}
+code{display:block;background:#0b1220;padding:8px;border-radius:6px;font-size:12px;overflow:auto;white-space:pre-wrap}
+</style></head>
+<body>
+<header>
+  <div><b>DBLearn Lab</b> &middot; <span id="ttl"></span></div>
+  <div><span id="stp"></span> &middot; Waktu <span id="clk">00:00</span> <button class="sec" id="arb">Mode AR</button></div>
+</header>
+<div id="stage"><video id="cam" autoplay playsinline muted hidden></video><canvas id="c"></canvas></div>
+<div id="panel"></div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+/* ===== Konfigurasi GenAI =====
+   Isi AI_ENDPOINT dengan URL proxy/backend milik Anda (jangan taruh API key di sini).
+   Proxy menerima {prompt} dan mengembalikan teks JSON skenario. Jika kosong atau gagal,
+   aplikasi memakai generator adaptif bawaan sehingga tetap berfungsi. */
+const AI_ENDPOINT='';
+
+const BANK=[
+{t:'Prodi dan Mahasiswa',d:'Setiap prodi memiliki banyak mahasiswa, tetapi setiap mahasiswa hanya terdaftar pada satu prodi.',
+ E:[{n:'Prodi',a:['KodeProdi','NamaProdi'],pk:'KodeProdi'},{n:'Mahasiswa',a:['NIM','NamaMhs','Angkatan'],pk:'NIM'}],
+ rel:{n:'Memiliki',c:'1:N'},fk:'KodeProdi',
+ demo:{sql:'SELECT m.NamaMhs, p.NamaProdi\nFROM Mahasiswa m\nJOIN Prodi p ON m.KodeProdi = p.KodeProdi;',cols:['NamaMhs','NamaProdi'],rows:[['Sari','Informatika'],['Budi','Informatika'],['Rina','Sistem Informasi']]}},
+{t:'Pelanggan dan Pesanan',d:'Seorang pelanggan dapat membuat banyak pesanan. Setiap pesanan hanya dibuat oleh satu pelanggan.',
+ E:[{n:'Pelanggan',a:['IDPelanggan','NamaPelanggan','Kota'],pk:'IDPelanggan'},{n:'Pesanan',a:['NoPesanan','Tanggal','Total'],pk:'NoPesanan'}],
+ rel:{n:'Membuat',c:'1:N'},fk:'IDPelanggan',
+ demo:{sql:'SELECT p.NamaPelanggan, o.NoPesanan, o.Total\nFROM Pelanggan p\nJOIN Pesanan o ON o.IDPelanggan = p.IDPelanggan;',cols:['NamaPelanggan','NoPesanan','Total'],rows:[['Ani','P001','150000'],['Ani','P002','90000'],['Dedi','P003','200000']]}},
+{t:'Mahasiswa dan Mata Kuliah',d:'Seorang mahasiswa dapat mengambil banyak mata kuliah, dan satu mata kuliah diambil oleh banyak mahasiswa. Nilai dicatat untuk setiap pengambilan.',
+ E:[{n:'Mahasiswa',a:['NIM','NamaMhs','Prodi'],pk:'NIM'},{n:'MataKuliah',a:['KodeMK','NamaMK','SKS'],pk:'KodeMK'}],
+ rel:{n:'Mengambil',c:'M:N'},j:'KRS',jx:'Nilai',
+ demo:{sql:'SELECT m.NamaMhs, k.NamaMK, r.Nilai\nFROM KRS r\nJOIN Mahasiswa m ON r.NIM = m.NIM\nJOIN MataKuliah k ON r.KodeMK = k.KodeMK;',cols:['NamaMhs','NamaMK','Nilai'],rows:[['Sari','Basis Data','A'],['Sari','Algoritma','B'],['Budi','Basis Data','B']]}},
+{t:'Anggota dan Buku Perpustakaan',d:'Seorang anggota dapat meminjam banyak buku dari waktu ke waktu, dan satu buku dapat dipinjam banyak anggota. Tanggal pinjam dicatat.',
+ E:[{n:'Anggota',a:['IDAnggota','NamaAnggota','Alamat'],pk:'IDAnggota'},{n:'Buku',a:['KodeBuku','Judul','Penerbit'],pk:'KodeBuku'}],
+ rel:{n:'Meminjam',c:'M:N'},j:'Peminjaman',jx:'TglPinjam',
+ demo:{sql:'SELECT a.NamaAnggota, b.Judul, p.TglPinjam\nFROM Peminjaman p\nJOIN Anggota a ON p.IDAnggota = a.IDAnggota\nJOIN Buku b ON p.KodeBuku = b.KodeBuku;',cols:['NamaAnggota','Judul','TglPinjam'],rows:[['Tina','Basis Data','2025-03-01'],['Tina','Jaringan','2025-03-05'],['Rudi','Basis Data','2025-03-07']]}}
+];
+
+let S,step,att,pool,card,opt,selChip,errs,played=[],t0=0,optList=[];
+const $=id=>document.getElementById(id);
+const shuffle=a=>a.map(v=>[Math.random(),v]).sort((x,y)=>x[0]-y[0]).map(v=>v[1]);
+
+/* ===== 3D ===== */
+const cv=$('c'),stage=$('stage');
+const renderer=new THREE.WebGLRenderer({canvas:cv,antialias:true,alpha:true});
+renderer.setClearColor(0x0f172a,1);
+const scene=new THREE.Scene(),cam=new THREE.PerspectiveCamera(50,1,.1,100);
+cam.position.set(0,0.5,10);
+scene.add(new THREE.AmbientLight(0xffffff,.7));
+const dl=new THREE.DirectionalLight(0xffffff,.8);dl.position.set(3,5,6);scene.add(dl);
+const root=new THREE.Group();scene.add(root);
+function size(){const w=stage.clientWidth,h=stage.clientHeight;renderer.setSize(w,h,false);cam.aspect=w/h;cam.position.z=w/h<1?14:10;cam.updateProjectionMatrix()}
+addEventListener('resize',size);if(window.ResizeObserver)new ResizeObserver(size).observe(stage);
+
+function lab(txt,col,px,w){
+  const c=document.createElement('canvas');c.width=w||256;c.height=64;
+  const x=c.getContext('2d');x.font='bold '+(px||28)+'px sans-serif';x.fillStyle=col||'#fff';
+  x.textAlign='center';x.textBaseline='middle';x.fillText(txt,c.width/2,32);
+  const tx=new THREE.CanvasTexture(c);tx.minFilter=THREE.LinearFilter;tx.generateMipmaps=false;const s=new THREE.Sprite(new THREE.SpriteMaterial({map:tx,transparent:true,depthTest:false}));
+  s.scale.set(c.width/100,.64,1);return s;
+}
+function build(){
+  while(root.children.length)root.remove(root.children[0]);
+  const xs=[-3,3],cols=[0x2563eb,0x7c3aed];
+  S.E.forEach((e,i)=>{
+    const m=new THREE.Mesh(new THREE.BoxGeometry(2.4,1.4,.7),new THREE.MeshStandardMaterial({color:cols[i]}));
+    m.position.x=xs[i];m.userData={t:'ent',i};root.add(m);
+    const l=lab(e.n,'#fff',30);l.position.set(xs[i],0,.6);root.add(l);
+    att[i].forEach((a,k)=>{
+      const side=i?1:-1,y=1.5-k*.8;
+      const s=new THREE.Mesh(new THREE.SphereGeometry(.36,24,24),new THREE.MeshStandardMaterial({color:a.bad?0xef4444:a.pk?0xfacc15:0x22c55e}));
+      s.position.set(xs[i]+side*2.1,y,0);s.userData={t:'att',i,k};root.add(s);
+      const t=lab((a.pk?'PK ':'')+a.name,a.pk?'#facc15':'#e2e8f0',24,300);t.position.set(xs[i]+side*3.6,y,0);t.userData={t:'att',i,k};root.add(t);
+    });
+  });
+  // relasi
+  const ln=new THREE.Mesh(new THREE.CylinderGeometry(.05,.05,3.2,8),new THREE.MeshBasicMaterial({color:card?0x38bdf8:0x64748b}));
+  ln.rotation.z=Math.PI/2;root.add(ln);
+  const dm=new THREE.Mesh(new THREE.OctahedronGeometry(.45),new THREE.MeshStandardMaterial({color:card?0x38bdf8:0x64748b}));
+  dm.scale.set(1.3,1,.5);root.add(dm);
+  const c=card?card.split(':'):['?','?'];
+  [[c[0],-1.45],[c[1],1.45]].forEach(p=>{const s=lab(p[0],'#38bdf8',34,128);s.position.set(p[1],.45,.3);root.add(s)});
+  if(step>=2){const r=lab(S.rel.n,'#e2e8f0',24,256);r.position.set(0,-.75,0);root.add(r)}
+}
+// interaksi pointer: putar, zoom, klik
+let down=null,moved=false;
+cv.addEventListener('pointerdown',e=>{down={x:e.clientX,y:e.clientY};moved=false;cv.setPointerCapture(e.pointerId)});
+cv.addEventListener('pointermove',e=>{
+  if(!down)return;const dx=e.clientX-down.x,dy=e.clientY-down.y;
+  if(Math.abs(dx)+Math.abs(dy)>4)moved=true;
+  root.rotation.y=Math.max(-1,Math.min(1,root.rotation.y+dx*.006));
+  root.rotation.x=Math.max(-.6,Math.min(.6,root.rotation.x+dy*.006));
+  down={x:e.clientX,y:e.clientY};
+});
+cv.addEventListener('pointerup',e=>{if(down&&!moved)pick(e);down=null});
+cv.addEventListener('wheel',e=>{e.preventDefault();cam.position.z=Math.max(5,Math.min(20,cam.position.z+e.deltaY*.01))},{passive:false});
+const ray=new THREE.Raycaster();
+function pick(e){
+  const r=cv.getBoundingClientRect();
+  ray.setFromCamera(new THREE.Vector2(((e.clientX-r.left)/r.width)*2-1,-((e.clientY-r.top)/r.height)*2+1),cam);
+  const h=ray.intersectObjects(root.children.filter(o=>o.userData.t))[0];
+  if(!h||step!==1)return;
+  const u=h.object.userData;
+  if(u.t==='ent'&&selChip){att[u.i].push({name:selChip,pk:false});pool=pool.filter(n=>n!==selChip);selChip=null;msg('');build();ui()}
+  else if(u.t==='att'){const a=att[u.i][u.k];a.pk=!a.pk;a.bad=false;build()}
+}
+(function loop(){requestAnimationFrame(loop);renderer.render(scene,cam)})();
+
+/* ===== Mode AR (kamera di belakang scene 3D) ===== */
+let stream=null;
+$('arb').onclick=async()=>{
+  const v=$('cam');
+  if(stream){stream.getTracks().forEach(t=>t.stop());stream=null;v.hidden=true;renderer.setClearColor(0x0f172a,1);$('arb').textContent='Mode AR';return}
+  try{
+    stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment'}});
+    v.srcObject=stream;v.hidden=false;renderer.setClearColor(0x000000,0);$('arb').textContent='Matikan AR';
+  }catch(err){msg('Kamera tidak dapat diakses. Pastikan halaman dibuka lewat HTTPS dan izin kamera diberikan.','bad')}
+};
+
+/* ===== Alur pembelajaran ===== */
+function msg(t,c){const m=$('msg');if(m){m.textContent=t;m.className=c||''}}
+function start(sc){
+  S=sc;step=1;att=[[],[]];pool=shuffle(S.E.flatMap(e=>e.a));card=null;opt=null;selChip=null;errs=[0,0,0];
+  played.push(sc.t);t0=Date.now();size();build();ui();
+}
+function ui(){
+  $('ttl').textContent=S.t;$('stp').textContent=step>3?'Selesai':'Langkah '+step+'/3';
+  const p=$('panel');let h='<p>'+S.d+'</p>';
+  if(step===1){
+    h+='<p><b>Langkah 1.</b> Pilih sebuah atribut, lalu klik entitas yang memilikinya di ruang 3D. Klik bola atribut untuk menandainya sebagai Primary Key (emas). Geser untuk memutar, scroll atau cubit untuk zoom.</p><div>'
+      +pool.map(n=>'<span class="chip'+(n===selChip?' on':'')+'" data-n="'+n+'">'+n+'</span>').join('')
+      +'</div><p style="margin:8px 0 2px"><b>Atribut terpasang</b> (klik untuk menandai atau membatalkan Primary Key):</p><div>'
+      +(att.some(l=>l.length)?att.map((l,i)=>l.map((a,k)=>'<span class="chip'+(a.pk?' on':'')+'" data-p="'+i+'-'+k+'">'+(a.pk?'PK ':'')+a.name+' ('+S.E[i].n+')</span>').join('')).join(''):'<small>Belum ada.</small>')
+      +'</div><div id="msg"></div><button id="ck">Periksa</button> <button class="sec" id="rs">Ulangi langkah</button>';
+  }else if(step===2){
+    h+='<p><b>Langkah 2.</b> Tentukan kardinalitas relasi <b>'+S.rel.n+'</b> antara '+S.E[0].n+' dan '+S.E[1].n+'. Ujung relasi di ruang 3D akan berubah sesuai pilihanmu.</p><div>'
+      +['1:1','1:N','M:N'].map(c=>'<span class="chip'+(c===card?' on':'')+'" data-c="'+c+'">'+c+'</span>').join('')
+      +'</div><div id="msg"></div><button id="ck">Periksa</button>';
+  }else if(step===3){
+    h+='<p><b>Langkah 3.</b> Ubah diagram ER menjadi tabel. Pilih rancangan yang benar.</p>'
+      +optList.map((o,i)=>'<button class="opt'+(i===opt?' on':'')+'" data-o="'+i+'">'+o.t+'</button>').join('')
+      +'<div id="msg"></div><button id="ck">Periksa</button>';
+  }else{
+    const d=S.demo,sec=Math.round((Date.now()-t0)/1000),te=errs[0]+errs[1]+errs[2];
+    h+='<p><b>Hasil uji SQL pada rancanganmu</b></p><code>'+d.sql+'</code><table><tr>'+d.cols.map(c=>'<th>'+c+'</th>').join('')+'</tr>'
+      +d.rows.map(r=>'<tr>'+r.map(c=>'<td>'+c+'</td>').join('')+'</tr>').join('')+'</table>'
+      +'<p>Waktu: '+Math.floor(sec/60)+' menit '+sec%60+' detik &middot; Kesalahan: '+te+' (atribut/kunci '+errs[0]+', kardinalitas '+errs[1]+', konversi tabel '+errs[2]+')</p>'
+      +'<div id="msg"></div><button id="nx">Skenario berikutnya (GenAI)</button>';
+  }
+  p.innerHTML=h;
+  p.querySelectorAll('[data-n]').forEach(e=>e.onclick=()=>{selChip=e.dataset.n;ui()});
+  p.querySelectorAll('[data-c]').forEach(e=>e.onclick=()=>{card=e.dataset.c;build();ui()});
+  p.querySelectorAll('[data-o]').forEach(e=>e.onclick=()=>{opt=+e.dataset.o;ui()});
+  p.querySelectorAll('[data-p]').forEach(e=>e.onclick=()=>{const q=e.dataset.p.split('-').map(Number),a=att[q[0]][q[1]];a.pk=!a.pk;a.bad=false;build();ui()});
+  const ck=$('ck');if(ck)ck.onclick=check;
+  const rs=$('rs');if(rs)rs.onclick=()=>{att=[[],[]];pool=shuffle(S.E.flatMap(e=>e.a));selChip=null;build();ui()};
+  const nx=$('nx');if(nx)nx.onclick=next;
+}
+function check(){
+  if(step===1){
+    const prob=[];let wrong=0;
+    S.E.forEach((e,i)=>{
+      att[i]=att[i].filter(a=>{
+        if(!e.a.includes(a.name)){wrong++;prob.push(a.name+' bukan atribut '+e.n);pool.push(a.name);return false}
+        return true;
+      });
+      att[i].forEach(a=>{if(a.pk!==(a.name===e.pk)){wrong++;a.bad=true;prob.push('Primary Key '+e.n+' belum tepat')}});
+    });
+    const done=pool.length===0;
+    if(!wrong&&done){step=2;msg('');build();ui();return}
+    errs[0]+=wrong||1;build();ui();
+    msg(wrong?'Perlu diperbaiki: '+[...new Set(prob)].join('; ')+'. Atribut yang salah dikembalikan ke daftar.':'Masih ada atribut yang belum ditempatkan.','bad');
+  }else if(step===2){
+    if(!card){msg('Pilih kardinalitas terlebih dahulu.','bad');return}
+    if(card===S.rel.c){
+      const E=S.E,two=S.rel.c==='M:N';
+      const fkOwner=S.E[1].n;
+      optList=shuffle([
+        {t:two?'Buat tabel '+S.j+' berisi '+E[0].pk+' dan '+E[1].pk+' sebagai foreign key, ditambah atribut '+S.jx
+              :'Tambahkan '+S.fk+' sebagai foreign key di tabel '+fkOwner,ok:true},
+        {t:two?'Tambahkan '+E[1].pk+' sebagai foreign key di tabel '+E[0].n:'Tambahkan '+E[1].pk+' sebagai foreign key di tabel '+E[0].n,ok:false},
+        {t:two?'Gabungkan kedua entitas menjadi satu tabel':'Buat tabel penghubung baru untuk relasi ini',ok:false}
+      ]);
+      step=3;opt=null;build();ui();
+    }else{
+      errs[1]++;
+      msg('Belum tepat. Petunjuk: tanyakan dua arah, "satu '+S.E[0].n+' punya berapa '+S.E[1].n+'?" dan "satu '+S.E[1].n+' punya berapa '+S.E[0].n+'?"','bad');
+    }
+  }else if(step===3){
+    if(opt===null){msg('Pilih salah satu rancangan.','bad');return}
+    if(optList[opt].ok){step=4;build();ui()}
+    else{errs[2]++;msg('Belum tepat. Petunjuk: tentukan kardinalitas relasi, lalu ingat aturan penempatan foreign key untuk kardinalitas tersebut.','bad')}
+  }
+}
+
+/* ===== GenAI: skenario baru yang adaptif ===== */
+async function askAI(level,weak){
+  if(!AI_ENDPOINT)return null;
+  const prompt='Buat satu skenario latihan diagram ER basis data tingkat '+level+', fokus pada kelemahan: '+weak
+    +'. Balas hanya JSON dengan skema: {t,d,E:[{n,a:[...],pk},{n,a:[...],pk}],rel:{n,c:"1:N"|"M:N"},fk,j,jx,demo:{sql,cols,rows}}';
+  const r=await fetch(AI_ENDPOINT,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({prompt})});
+  const sc=JSON.parse((await r.text()).replace(/```json|```/g,'').trim());
+  if(!sc.E||sc.E.length!==2||!sc.rel||!sc.demo)throw new Error('skema tidak valid');
+  return sc;
+}
+async function next(){
+  const te=errs[0]+errs[1]+errs[2],weakIdx=errs.indexOf(Math.max(...errs));
+  const weak=['penempatan atribut dan primary key','kardinalitas','konversi ER ke tabel'][weakIdx];
+  const level=te<=1?'sulit':'dasar';
+  $('nx').disabled=true;msg('GenAI sedang menyusun skenario yang sesuai dengan hasilmu...');
+  let sc=null;
+  try{sc=await askAI(level,weak)}catch(e){sc=null}
+  if(!sc){
+    await new Promise(r=>setTimeout(r,900));
+    let c=BANK.filter(b=>!played.includes(b.t));
+    if(!c.length){played=[];c=BANK}
+    const want=te<=1?'M:N':'1:N';
+    sc=c.find(b=>b.rel.c===want)||c[0];
+  }
+  start(sc);
+}
+start(BANK[0]);
+setInterval(()=>{if(step<4){const s=Math.round((Date.now()-t0)/1000);$('clk').textContent=String(Math.floor(s/60)).padStart(2,'0')+':'+String(s%60).padStart(2,'0')}},1000);
+</script>
+</body></html>
